@@ -44,6 +44,27 @@ def test_hardware_profile_seed_determinism_and_diversity() -> None:
     assert renderers.issubset(valid_renderers)
 
 
+def test_invisible_chromium_defaults_to_seed_derived_profile() -> None:
+    from invisible_chromium import InvisibleChromium
+
+    b1 = InvisibleChromium(seed=101)
+    b2 = InvisibleChromium(seed=101)
+    assert b1.hardware_profile == b2.hardware_profile == DesktopHardwareProfile.from_seed(101)
+
+    profiles = {
+        (
+            InvisibleChromium(seed=s).hardware_profile.hardware_concurrency,
+            InvisibleChromium(seed=s).hardware_profile.device_memory_gb,
+            InvisibleChromium(seed=s).hardware_profile.webgl_renderer,
+        )
+        for s in range(1, 60)
+    }
+    assert len(profiles) >= 5
+
+    explicit = DesktopHardwareProfile(hardware_concurrency=4, device_memory_gb=4)
+    assert InvisibleChromium(seed=101, profile=explicit).hardware_profile == explicit
+
+
 def test_seal_metadata_is_valid() -> None:
     seal = load_seal()
     assert seal["version"] == "159.0.8154.58"

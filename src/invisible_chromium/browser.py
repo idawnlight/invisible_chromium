@@ -79,7 +79,7 @@ class InvisibleChromium:
         self.headless = bool(headless)
         self._binary_arg = binary_path
         if profile is None:
-            self.hardware_profile = DesktopHardwareProfile()
+            self.hardware_profile = DesktopHardwareProfile.from_seed(self.seed)
         elif isinstance(profile, dict):
             self.hardware_profile = DesktopHardwareProfile(
                 hardware_concurrency=profile.get("hardwareConcurrency", profile.get("hardware_concurrency", 8)),
