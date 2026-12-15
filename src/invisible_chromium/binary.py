@@ -1,6 +1,7 @@
 """Binary discovery, verification, and public GitHub Release installation."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,9 +11,13 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+from typing import Iterator
 import urllib.error
 import urllib.request
+
+from invisible_core.download import file_lock
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_SEAL_PATH = PACKAGE_DIR / "seal.json"
@@ -48,12 +53,26 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _is_verified_install(dest_dir: Path, entry_rel: str, expected_sha256: str) -> bool:
+    marker = dest_dir / ".verified-seal-sha256"
+    entry = dest_dir / entry_rel
+    try:
+        return (
+            entry.is_file()
+            and marker.is_file()
+            and marker.read_text(encoding="utf-8").strip() == expected_sha256
+        )
+    except OSError:
+        return False
+
+
 def _extract_verified_archive(
     archive: Path,
     *,
     expected_sha256: str,
     expected_size: int | None,
     dest_dir: Path,
+    entry_rel: str = "chrome",
 ) -> Path:
     actual_size = archive.stat().st_size
     if expected_size is not None and actual_size != expected_size:
@@ -81,9 +100,41 @@ def _extract_verified_archive(
             tf.extractall(tmp_dir, filter="fully_trusted")
         marker = tmp_dir / ".verified-seal-sha256"
         marker.write_text(expected_sha256 + "\n", encoding="utf-8")
+
+        # Never delete a verified installation that a concurrent installer just landed.
+        if _is_verified_install(dest_dir, entry_rel, expected_sha256):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return dest_dir
+
+        backup_dir: Path | None = None
         if dest_dir.exists():
-            shutil.rmtree(dest_dir)
-        tmp_dir.rename(dest_dir)
+            backup_dir = Path(
+                tempfile.mkdtemp(prefix=f".{dest_dir.name}-prev-", dir=str(dest_dir.parent))
+            )
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            try:
+                os.replace(dest_dir, backup_dir)
+            except OSError:
+                backup_dir = None
+                shutil.rmtree(dest_dir, ignore_errors=True)
+
+        try:
+            os.replace(tmp_dir, dest_dir)
+        except OSError:
+            if _is_verified_install(dest_dir, entry_rel, expected_sha256):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                if backup_dir is not None and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                return dest_dir
+            if backup_dir is not None and backup_dir.exists() and not dest_dir.exists():
+                try:
+                    os.replace(backup_dir, dest_dir)
+                except OSError:
+                    pass
+            raise
+        else:
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
@@ -159,32 +210,31 @@ def ensure_chromium_binary(
     entry_rel = asset.get("entry_rel", "chrome")
 
     install_dir = cache_root() / tag
-    marker = install_dir / ".verified-seal-sha256"
     entry = install_dir / entry_rel
-    if (
-        entry.is_file()
-        and marker.is_file()
-        and marker.read_text(encoding="utf-8").strip() == expected_sha
-    ):
+    if _is_verified_install(install_dir, entry_rel, expected_sha):
         return entry
 
     install_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        prefix="chromium-download-",
-        suffix=".tar.gz",
-        dir=str(install_dir.parent),
-        delete=False,
-    ) as tmp_f:
-        tmp_archive = Path(tmp_f.name)
-    try:
-        _download_public_release_archive(asset["url"], tmp_archive)
-        _extract_verified_archive(
-            tmp_archive,
-            expected_sha256=expected_sha,
-            expected_size=expected_size,
-            dest_dir=install_dir,
-        )
-    finally:
-        tmp_archive.unlink(missing_ok=True)
+    with file_lock(install_dir.parent / f".install-{tag}.lock"):
+        if _is_verified_install(install_dir, entry_rel, expected_sha):
+            return entry
+        with tempfile.NamedTemporaryFile(
+            prefix="chromium-download-",
+            suffix=".tar.gz",
+            dir=str(install_dir.parent),
+            delete=False,
+        ) as tmp_f:
+            tmp_archive = Path(tmp_f.name)
+        try:
+            _download_public_release_archive(asset["url"], tmp_archive)
+            _extract_verified_archive(
+                tmp_archive,
+                expected_sha256=expected_sha,
+                expected_size=expected_size,
+                dest_dir=install_dir,
+                entry_rel=entry_rel,
+            )
+        finally:
+            tmp_archive.unlink(missing_ok=True)
 
     return install_dir / entry_rel

@@ -157,6 +157,7 @@ class ChromiumPage:
         self._main_frame_id: str = ""
         self._utility_context_id: int | None = None
         self._lifecycle_events: dict[str, set[str]] = {}
+        self._same_document_nav_seq: int = 0
         self._lifecycle_cond = threading.Condition()
         self._closed = False
         self._crashed = False
@@ -194,6 +195,12 @@ class ChromiumPage:
                     self._lifecycle_events.setdefault(self._main_frame_id, set()).add(
                         "commit"
                     )
+                    self._lifecycle_cond.notify_all()
+        elif method == "Page.navigatedWithinDocument":
+            fid = params.get("frameId") or self._main_frame_id
+            if not self._main_frame_id or fid == self._main_frame_id:
+                with self._lifecycle_cond:
+                    self._same_document_nav_seq += 1
                     self._lifecycle_cond.notify_all()
         elif method == "Inspector.targetCrashed":
             with self._lifecycle_cond:
@@ -252,46 +259,60 @@ class ChromiumPage:
                 f"Unsupported wait_until={wait_until!r}; choose commit, domcontentloaded, load, or networkidle"
             )
 
+        deadline = time.monotonic() + timeout
         with self._lifecycle_cond:
             self._crashed = False
-            self._utility_context_id = None
             self._lifecycle_events.clear()
+            same_doc_before = self._same_document_nav_seq
 
+        nav_timeout = max(0.05, deadline - time.monotonic())
         nav = self._cdp.send(
-            "Page.navigate", {"url": url}, session_id=self.session_id, timeout=timeout
+            "Page.navigate", {"url": url}, session_id=self.session_id, timeout=nav_timeout
         )
         if nav.get("errorText"):
             raise RuntimeError(f"Navigation to {url} failed: {nav['errorText']}")
 
         frame_id = nav.get("frameId") or self._main_frame_id
-        deadline = time.monotonic() + timeout
+        ready_target = (
+            ("interactive", "complete")
+            if wait_until.lower() in ("commit", "domcontentloaded")
+            else ("complete",)
+        )
+        check_ready_state = wait_until.lower() != "networkidle"
         settled = False
-        with self._lifecycle_cond:
-            while True:
+        while True:
+            committed = False
+            with self._lifecycle_cond:
                 if self._crashed:
                     raise CDPError(
                         "Page.navigate", {"code": -32000, "message": "Page crashed"}
                     )
+                if self._same_document_nav_seq != same_doc_before:
+                    settled = True
+                    break
                 seen = self._lifecycle_events.get(frame_id, set())
                 if target_event in seen:
                     settled = True
                     break
+                committed = "commit" in seen
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                self._lifecycle_cond.wait(timeout=min(remaining, 0.25))
-
-        if not settled and wait_until.lower() != "networkidle":
-            ready_target = (
-                ("interactive", "complete")
-                if wait_until.lower() in ("commit", "domcontentloaded")
-                else ("complete",)
-            )
-            while time.monotonic() < deadline:
+                self._lifecycle_cond.wait(timeout=min(remaining, 0.1))
                 if self._crashed:
                     raise CDPError(
                         "Page.navigate", {"code": -32000, "message": "Page crashed"}
                     )
+                if self._same_document_nav_seq != same_doc_before:
+                    settled = True
+                    break
+                seen = self._lifecycle_events.get(frame_id, set())
+                if target_event in seen:
+                    settled = True
+                    break
+                committed = "commit" in seen
+
+            if check_ready_state and committed and time.monotonic() < deadline:
                 try:
                     state = self.evaluate_isolated("document.readyState")
                     if state in ready_target:
@@ -302,7 +323,8 @@ class ChromiumPage:
                         raise CDPError(
                             "Page.navigate", {"code": -32000, "message": "Page crashed"}
                         ) from None
-                time.sleep(0.05)
+            if time.monotonic() >= deadline:
+                break
 
         if not settled:
             raise TimeoutError(

@@ -149,128 +149,154 @@ class InvisibleChromium:
         if self._cdp is not None:
             return self
 
-        self.binary = ensure_chromium_binary(self._binary_arg)
-
-        env = os.environ.copy()
-        env["INVISIBLE_CHROMIUM_PROFILE"] = self.hardware_profile.to_json()
-        if self.timezone_id:
-            proxy_cfg = None
-            if self._proxy_server:
-                proxy_cfg = {"server": self._proxy_server}
-                if self._proxy_user is not None:
-                    proxy_cfg["username"] = self._proxy_user
-                if self._proxy_pass is not None:
-                    proxy_cfg["password"] = self._proxy_pass
-            self.resolved_timezone = resolve_session_timezone(self.timezone_id, proxy_cfg)
-            env["TZ"] = self.resolved_timezone
-        else:
-            self.resolved_timezone = env.get("TZ")
-
-        if self.headless:
-            self._desktop = ManagedDesktop()
-            env["DISPLAY"] = self._desktop.start()
-        elif not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
-            raise RuntimeError("headless=False requires DISPLAY or WAYLAND_DISPLAY in environment")
-
-        if not Path("/dev/dri/renderD128").exists() and "LIBGL_ALWAYS_SOFTWARE" not in env:
-            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
-
-        if self._persistent_dir is not None:
-            profile_dir = self._persistent_dir
-            profile_dir.mkdir(parents=True, exist_ok=True)
-        else:
-            self._temp_profile_dir = Path(tempfile.mkdtemp(prefix="inv-chr-profile-"))
-            profile_dir = self._temp_profile_dir
-
-        default_sub = profile_dir / "Default"
-        default_sub.mkdir(parents=True, exist_ok=True)
-        prefs_file = default_sub / "Preferences"
-        prefs_data: dict[str, Any] = {}
-        if prefs_file.is_file():
-            try:
-                prefs_data = json.loads(prefs_file.read_text(encoding="utf-8"))
-            except Exception:
-                prefs_data = {}
-        prefs_data.setdefault("intl", {})["accept_languages"] = self.accept_languages
-        prefs_data.setdefault("credentials_enable_service", False)
-        prefs_data.setdefault("profile", {})["password_manager_enabled"] = False
-        prefs_file.write_text(json.dumps(prefs_data), encoding="utf-8")
-
-        w, h = self.window_size
-        args = [
-            str(self.binary),
-            f"--user-data-dir={profile_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-default-apps",
-            "--remote-debugging-pipe",
-            f"--window-size={w},{h}",
-            "--ozone-platform=x11",
-            "--use-gl=angle",
-            "--use-angle=gl",
-            f"--lang={self.locale}",
-        ]
-        if self._no_sandbox:
-            args.append("--no-sandbox")
-        if self._proxy_server:
-            args.append(f"--proxy-server={self._proxy_server}")
-        args.extend(self.extra_args)
-        args.append("about:blank")
-
-        # Parent writes commands -> child reads FD 3; child writes events -> parent reads FD 4.
-        c_read_fd, p_write_fd = os.pipe()
-        p_read_fd, c_write_fd = os.pipe()
-
-        def _setup_child_fds() -> None:
-            r_fd, w_fd = c_read_fd, c_write_fd
-            if w_fd == 3:
-                w_fd = os.dup(w_fd)
-            if r_fd != 3:
-                os.dup2(r_fd, 3)
-            if w_fd != 4:
-                os.dup2(w_fd, 4)
-            for extra in {c_read_fd, c_write_fd, w_fd} - {3, 4}:
-                try:
-                    os.close(extra)
-                except OSError:
-                    pass
-            os.set_inheritable(3, True)
-            os.set_inheritable(4, True)
+        self._closed = False
+        self._version_info = {}
+        c_read_fd: int | None = None
+        p_write_fd: int | None = None
+        p_read_fd: int | None = None
+        c_write_fd: int | None = None
 
         try:
-            self._proc = subprocess.Popen(
-                args,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                pass_fds=(c_read_fd, c_write_fd, 3, 4),
-                preexec_fn=_setup_child_fds,
-            )
-        finally:
-            os.close(c_read_fd)
-            os.close(c_write_fd)
+            self.binary = ensure_chromium_binary(self._binary_arg)
 
-        self._cdp = PipeCDPConnection(read_fd=p_read_fd, write_fd=p_write_fd)
-        if self._proxy_user is not None:
-            self._cdp.subscribe(self._on_browser_event)
+            env = os.environ.copy()
+            env["INVISIBLE_CHROMIUM_PROFILE"] = self.hardware_profile.to_json()
+            if self.timezone_id:
+                proxy_cfg = None
+                if self._proxy_server:
+                    proxy_cfg = {"server": self._proxy_server}
+                    if self._proxy_user is not None:
+                        proxy_cfg["username"] = self._proxy_user
+                    if self._proxy_pass is not None:
+                        proxy_cfg["password"] = self._proxy_pass
+                self.resolved_timezone = resolve_session_timezone(self.timezone_id, proxy_cfg)
+                env["TZ"] = self.resolved_timezone
+            else:
+                self.resolved_timezone = env.get("TZ")
 
-        # Confirm browser pipe readiness cleanly.
-        try:
-            self._version_info = self._cdp.send("Browser.getVersion", timeout=20.0)
-        except Exception as exc:
-            stderr_tail = ""
-            if self._proc is not None and self._proc.stderr is not None:
+            if self.headless:
+                self._desktop = ManagedDesktop()
+                env["DISPLAY"] = self._desktop.start()
+            elif not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+                raise RuntimeError("headless=False requires DISPLAY or WAYLAND_DISPLAY in environment")
+
+            if not Path("/dev/dri/renderD128").exists() and "LIBGL_ALWAYS_SOFTWARE" not in env:
+                env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+
+            if self._persistent_dir is not None:
+                profile_dir = self._persistent_dir
+                profile_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                self._temp_profile_dir = Path(tempfile.mkdtemp(prefix="inv-chr-profile-"))
+                profile_dir = self._temp_profile_dir
+
+            default_sub = profile_dir / "Default"
+            default_sub.mkdir(parents=True, exist_ok=True)
+            prefs_file = default_sub / "Preferences"
+            prefs_data: dict[str, Any] = {}
+            if prefs_file.is_file():
                 try:
-                    if self._proc.poll() is not None:
-                        stderr_tail = self._proc.stderr.read().decode("utf-8", errors="replace")[-1500:]
+                    prefs_data = json.loads(prefs_file.read_text(encoding="utf-8"))
                 except Exception:
-                    pass
+                    prefs_data = {}
+            prefs_data.setdefault("intl", {})["accept_languages"] = self.accept_languages
+            prefs_data.setdefault("credentials_enable_service", False)
+            prefs_data.setdefault("profile", {})["password_manager_enabled"] = False
+            prefs_file.write_text(json.dumps(prefs_data), encoding="utf-8")
+
+            w, h = self.window_size
+            args = [
+                str(self.binary),
+                f"--user-data-dir={profile_dir}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-default-apps",
+                "--remote-debugging-pipe",
+                f"--window-size={w},{h}",
+                "--ozone-platform=x11",
+                "--use-gl=angle",
+                "--use-angle=gl",
+                f"--lang={self.locale}",
+            ]
+            if self._no_sandbox:
+                args.append("--no-sandbox")
+            if self._proxy_server:
+                args.append(f"--proxy-server={self._proxy_server}")
+            args.extend(self.extra_args)
+            args.append("about:blank")
+
+            # Parent writes commands -> child reads FD 3; child writes events -> parent reads FD 4.
+            c_read_fd, p_write_fd = os.pipe()
+            p_read_fd, c_write_fd = os.pipe()
+
+            def _setup_child_fds() -> None:
+                assert c_read_fd is not None and c_write_fd is not None
+                r_fd, w_fd = c_read_fd, c_write_fd
+                if w_fd == 3:
+                    w_fd = os.dup(w_fd)
+                if r_fd != 3:
+                    os.dup2(r_fd, 3)
+                if w_fd != 4:
+                    os.dup2(w_fd, 4)
+                for extra in {c_read_fd, c_write_fd, w_fd} - {3, 4}:
+                    try:
+                        os.close(extra)
+                    except OSError:
+                        pass
+                os.set_inheritable(3, True)
+                os.set_inheritable(4, True)
+
+            try:
+                self._proc = subprocess.Popen(
+                    args,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    pass_fds=(c_read_fd, c_write_fd, 3, 4),
+                    preexec_fn=_setup_child_fds,
+                )
+            finally:
+                for fd in (c_read_fd, c_write_fd):
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+                c_read_fd = None
+                c_write_fd = None
+
+            self._cdp = PipeCDPConnection(read_fd=p_read_fd, write_fd=p_write_fd)
+            # Ownership of parent pipe FDs transferred to PipeCDPConnection.
+            p_read_fd = None
+            p_write_fd = None
+            if self._proxy_user is not None:
+                self._cdp.subscribe(self._on_browser_event)
+
+            # Confirm browser pipe readiness cleanly.
+            try:
+                self._version_info = self._cdp.send("Browser.getVersion", timeout=20.0)
+            except Exception as exc:
+                stderr_tail = ""
+                if self._proc is not None and self._proc.stderr is not None:
+                    try:
+                        if self._proc.poll() is not None:
+                            stderr_tail = self._proc.stderr.read().decode("utf-8", errors="replace")[-1500:]
+                    except Exception:
+                        pass
+                if stderr_tail:
+                    raise RuntimeError(f"{exc}\nChromium stderr:\n{stderr_tail}") from exc
+                raise
+            return self
+        except BaseException:
+            for fd in (p_read_fd, p_write_fd, c_read_fd, c_write_fd):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
             self.close()
-            if stderr_tail:
-                raise RuntimeError(f"{exc}\nChromium stderr:\n{stderr_tail}") from exc
             raise
-        return self
 
     def _on_browser_event(
         self, session_id: str | None, method: str, params: dict[str, Any]
