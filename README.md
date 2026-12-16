@@ -1,6 +1,6 @@
 # invisible-chromium
 
-Python stealth controller for patched Linux Desktop Chromium (`159.0.8154.58`), combining native Blink/V8/CDP C++ hardware normalization with `invisible_core` seed-deterministic human cursor trajectories and typing cadence.
+Python stealth controller for patched Linux Desktop Chromium (`159.0.8154.107`), combining native Blink/V8/CDP C++ hardware normalization with `invisible_core` seed-deterministic human cursor trajectories and typing cadence.
 
 ## Design Highlights
 

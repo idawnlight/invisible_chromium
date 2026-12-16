@@ -94,9 +94,16 @@ def _build_chromium_tar_gz(tmp_path: Path) -> tuple[bytes, str]:
 def test_concurrent_chromium_install_never_deletes_completed_dir_and_restores_on_replace_error(
     tmp_path: Path, monkeypatch
 ) -> None:
+    import platform
+
     archive_bytes, expected_sha = _build_chromium_tar_gz(tmp_path)
     cache_dir = tmp_path / "cache"
     monkeypatch.setenv("INVISIBLE_CHROMIUM_CACHE_DIR", str(cache_dir))
+    monkeypatch.delenv("INVISIBLE_CHROMIUM_BINARY", raising=False)
+
+    sys_key = f"{platform.system().lower()}-{platform.machine().lower()}"
+    if sys_key == "linux-amd64":
+        sys_key = "linux-x86_64"
 
     seal_file = tmp_path / "seal.json"
     seal_file.write_text(
@@ -105,7 +112,7 @@ def test_concurrent_chromium_install_never_deletes_completed_dir_and_restores_on
                 "tag": "chromium-test-r1",
                 "version": "159.0.8154.58",
                 "assets": {
-                    "linux-x86_64": {
+                    sys_key: {
                         "url": "https://example.invalid/chrome.tar.gz",
                         "sha256": expected_sha,
                         "size_bytes": len(archive_bytes),
