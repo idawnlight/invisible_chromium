@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-  "invisible-core>=162.88.0",
+  "invisible-core>=162.89.0",
 ]
 
 [project.optional-dependencies]

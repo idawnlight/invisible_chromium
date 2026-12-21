@@ -1,18 +1,18 @@
 {
   "schema": 1,
   "engine": "chromium",
-  "tag": "chromium-159.0.8154.107-r1",
-  "version": "159.0.8154.107",
+  "tag": "chromium-159.0.8154.112-r1",
+  "version": "159.0.8154.112",
   "milestone": 159,
-  "source_commit": "2a7b1f031fc4b877e64bbd3fd319b8ebe3d95db2",
+  "source_commit": "320e043c27115e490236803d38a3bac84239eff5",
   "v8_commit": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
   "repository": "idawnlight/chromium_antidetect_patch",
   "assets": {
     "linux-x86_64": {
-      "name": "chromium-159.0.8154.107-stealth-linux-x86_64.tar.gz",
-      "url": "https://github.com/idawnlight/chromium_antidetect_patch/releases/download/chromium-159.0.8154.107-r1/chromium-159.0.8154.107-stealth-linux-x86_64.tar.gz",
-      "size_bytes": 194078548,
-      "sha256": "65fd0f0460c121ef7f8a98b49ecf94e666de35840b553124ea6c0be32e8348f5",
+      "name": "chromium-159.0.8154.112-stealth-linux-x86_64.tar.gz",
+      "url": "https://github.com/idawnlight/chromium_antidetect_patch/releases/download/chromium-159.0.8154.112-r1/chromium-159.0.8154.112-stealth-linux-x86_64.tar.gz",
+      "size_bytes": 194087501,
+      "sha256": "1e9a4e2d1748e25cc5ddb2981285faa75b0e1f210f9b3fd5397a9238a991551d",
       "entry_rel": "chrome"
     }
   }
