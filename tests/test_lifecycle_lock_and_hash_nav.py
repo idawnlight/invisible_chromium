@@ -39,6 +39,7 @@ def test_start_failure_releases_fds_desktop_and_temp_profile(tmp_path: Path, mon
             desktop_closed["count"] += 1
 
     monkeypatch.setattr(browser_mod, "ManagedDesktop", FakeDesktop)
+    monkeypatch.setattr(browser_mod, "ensure_chromium_binary", lambda _b: bad_bin)
     created_profiles: list[Path] = []
     real_mkdtemp = browser_mod.tempfile.mkdtemp
 
@@ -78,17 +79,18 @@ def test_reentering_context_manager_twice_terminates_second_browser_process() ->
     assert tmp_dir2 is None or not tmp_dir2.exists()
 
 
-def _build_chromium_tar_gz(tmp_path: Path) -> tuple[bytes, str]:
+def _build_chromium_tar_gz(tmp_path: Path) -> tuple[bytes, str, str, int]:
     staging = tmp_path / "pkg"
     staging.mkdir()
     exe = staging / "chrome"
-    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    body = b"#!/bin/sh\n# INVISIBLE_CHROMIUM_PROFILE\nexit 0\n"
+    exe.write_bytes(body)
     exe.chmod(0o755)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         tf.add(exe, arcname="chrome")
     data = buf.getvalue()
-    return data, hashlib.sha256(data).hexdigest()
+    return data, hashlib.sha256(data).hexdigest(), hashlib.sha256(body).hexdigest(), len(body)
 
 
 def test_concurrent_chromium_install_never_deletes_completed_dir_and_restores_on_replace_error(
@@ -96,7 +98,7 @@ def test_concurrent_chromium_install_never_deletes_completed_dir_and_restores_on
 ) -> None:
     import platform
 
-    archive_bytes, expected_sha = _build_chromium_tar_gz(tmp_path)
+    archive_bytes, expected_sha, binary_sha, binary_size = _build_chromium_tar_gz(tmp_path)
     cache_dir = tmp_path / "cache"
     monkeypatch.setenv("INVISIBLE_CHROMIUM_CACHE_DIR", str(cache_dir))
     monkeypatch.delenv("INVISIBLE_CHROMIUM_BINARY", raising=False)
@@ -109,6 +111,7 @@ def test_concurrent_chromium_install_never_deletes_completed_dir_and_restores_on
     seal_file.write_text(
         json.dumps(
             {
+                "schema": 2,
                 "tag": "chromium-test-r1",
                 "version": "159.0.8154.58",
                 "assets": {
@@ -116,6 +119,8 @@ def test_concurrent_chromium_install_never_deletes_completed_dir_and_restores_on
                         "url": "https://example.invalid/chrome.tar.gz",
                         "sha256": expected_sha,
                         "size_bytes": len(archive_bytes),
+                        "binary_sha256": binary_sha,
+                        "binary_size": binary_size,
                         "entry_rel": "chrome",
                     }
                 },

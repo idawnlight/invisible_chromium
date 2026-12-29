@@ -66,7 +66,9 @@ def test_invisible_chromium_defaults_to_seed_derived_profile() -> None:
 
 
 def test_seal_metadata_is_valid() -> None:
-    seal = load_seal()
+    from invisible_chromium.binary import DEFAULT_SEAL_PATH
+
+    seal = load_seal(DEFAULT_SEAL_PATH)
     assert seal["version"] == "159.0.8154.112"
     asset = seal["assets"]["linux-x86_64"]
     assert len(asset["sha256"]) == 64

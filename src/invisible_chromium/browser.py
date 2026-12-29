@@ -161,6 +161,16 @@ class InvisibleChromium:
 
             env = os.environ.copy()
             env["INVISIBLE_CHROMIUM_PROFILE"] = self.hardware_profile.to_json()
+            if self._proxy_user is not None or self._proxy_pass is not None:
+                proxy_auth_payload: dict[str, str] = {
+                    "username": self._proxy_user or "",
+                    "password": self._proxy_pass or "",
+                }
+                if self._proxy_server:
+                    proxy_auth_payload["server"] = self._proxy_server
+                env["INVISIBLE_CHROMIUM_PROXY_AUTH"] = json.dumps(proxy_auth_payload)
+            else:
+                env.pop("INVISIBLE_CHROMIUM_PROXY_AUTH", None)
             if self.timezone_id:
                 proxy_cfg = None
                 if self._proxy_server:
