@@ -214,6 +214,28 @@ class InvisibleChromium:
             prefs_data.setdefault("profile", {})["password_manager_enabled"] = False
             prefs_file.write_text(json.dumps(prefs_data), encoding="utf-8")
 
+            default_disable_features = (
+                "OptimizationHints",
+                "OptimizationTargetPrediction",
+                "OptimizationGuideModelExecution",
+            )
+            merged_extra: list[str] = []
+            merged_disable_features = False
+            for item in self.extra_args:
+                if item.startswith("--disable-features="):
+                    raw_feats = [
+                        f.strip()
+                        for f in item.split("=", 1)[1].split(",")
+                        if f.strip()
+                    ]
+                    for feat in default_disable_features:
+                        if feat not in raw_feats:
+                            raw_feats.append(feat)
+                    merged_extra.append(f"--disable-features={','.join(raw_feats)}")
+                    merged_disable_features = True
+                else:
+                    merged_extra.append(item)
+
             w, h = self.window_size
             args = [
                 str(self.binary),
@@ -221,6 +243,8 @@ class InvisibleChromium:
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-default-apps",
+                "--disable-component-update",
+                "--disable-background-networking",
                 "--remote-debugging-pipe",
                 f"--window-size={w},{h}",
                 "--ozone-platform=x11",
@@ -228,11 +252,13 @@ class InvisibleChromium:
                 "--use-angle=gl",
                 f"--lang={self.locale}",
             ]
+            if not merged_disable_features:
+                args.append(f"--disable-features={','.join(default_disable_features)}")
             if self._no_sandbox:
                 args.append("--no-sandbox")
             if self._proxy_server:
                 args.append(f"--proxy-server={self._proxy_server}")
-            args.extend(self.extra_args)
+            args.extend(merged_extra)
             args.append("about:blank")
 
             # Parent writes commands -> child reads FD 3; child writes events -> parent reads FD 4.

@@ -69,3 +69,54 @@ def test_explicit_binary_path_enforces_seal_and_provenance(tmp_path: Path, monke
     )
     with pytest.raises(EngineMismatch, match="provenance"):
         ensure_chromium_binary(stock, seal_path=stock_seal)
+
+
+def test_default_launch_args_disable_component_updater_and_ai_models(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from invisible_chromium import browser as browser_mod
+    from invisible_chromium.browser import InvisibleChromium
+
+    fake_bin = tmp_path / "chrome"
+    fake_bin.write_bytes(b"#!/bin/sh\n")
+    fake_bin.chmod(0o755)
+
+    captured: list[list[str]] = []
+
+    class FakeDesktop:
+        def start(self) -> str:
+            return ":99"
+
+        def close(self) -> None:
+            pass
+
+    def _fake_popen(argv, **_kw):
+        captured.append(list(argv))
+        raise RuntimeError("stop-after-capture")
+
+    monkeypatch.setattr(browser_mod, "ManagedDesktop", FakeDesktop)
+    monkeypatch.setattr(browser_mod, "ensure_chromium_binary", lambda _b: fake_bin)
+    monkeypatch.setattr(browser_mod.subprocess, "Popen", _fake_popen)
+
+    br = InvisibleChromium(
+        binary_path=fake_bin,
+        headless=True,
+        timezone_id=None,
+        extra_args=["--disable-features=CustomFeature"],
+    )
+    with pytest.raises(RuntimeError, match="stop-after-capture"):
+        br.start()
+
+    assert len(captured) == 1
+    argv = captured[0]
+    assert "--disable-component-update" in argv
+    assert "--disable-background-networking" in argv
+    df = [a for a in argv if a.startswith("--disable-features=")]
+    assert len(df) == 1
+    feats = set(df[0].split("=", 1)[1].split(","))
+    assert {
+        "CustomFeature",
+        "OptimizationHints",
+        "OptimizationTargetPrediction",
+        "OptimizationGuideModelExecution",
+    }.issubset(feats)
